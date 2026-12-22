@@ -3,6 +3,7 @@ from __future__ import annotations
 from io import BytesIO
 
 import httpx
+import pytest
 from PIL import Image
 from pytest_httpx import HTTPXMock
 
@@ -10,7 +11,7 @@ from immich_frigate_face_sync.config import Settings
 from immich_frigate_face_sync.frigate import FrigateClient
 from immich_frigate_face_sync.immich import ImmichClient
 from immich_frigate_face_sync.state import StateStore
-from immich_frigate_face_sync.sync import SyncEngine
+from immich_frigate_face_sync.sync import RegistrationBlocked, SyncEngine
 
 
 def settings(tmp_path, *, dry_run: bool = False) -> Settings:  # type: ignore[no-untyped-def]
@@ -385,4 +386,26 @@ def test_known_people_still_sync_while_frigate_list_is_unavailable(
     assert stats["degraded"] == 1
     assert stats["added_faces"] == 1
     assert stats["errors"] == 0
+    store.close()
+
+
+def test_register_timeout_aborts_the_cycle(tmp_path, httpx_mock: HTTPXMock) -> None:  # type: ignore[no-untyped-def]
+    cfg = settings(tmp_path)
+    store = StateStore(cfg.db_path)
+    add_immich_flow(httpx_mock)
+    httpx_mock.add_response(method="GET", url="http://frigate/api/faces", json={})
+    httpx_mock.add_exception(
+        httpx.ReadTimeout("timed out"),
+        method="POST",
+        url="http://frigate/api/faces/John%20Smith/register",
+        is_reusable=True,
+    )
+    engine = SyncEngine(
+        cfg,
+        ImmichClient("http://immich", "secret", 10),
+        FrigateClient("http://frigate", None, 10),
+        store,
+    )
+    with pytest.raises(RegistrationBlocked):
+        engine.sync_once()
     store.close()

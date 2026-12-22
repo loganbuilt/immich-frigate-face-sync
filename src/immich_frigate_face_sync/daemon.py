@@ -99,9 +99,12 @@ def run(settings: Settings) -> int:
                 if stats["errors"]:
                     health.mark_sync(False, "ok", "error", f"sync errors={stats['errors']}")
                 elif stats["degraded"]:
-                    health.mark_sync(
-                        False, "ok", "error", "degraded: Frigate face list unavailable"
-                    )
+                    reasons = []
+                    if not stats["frigate_available"]:
+                        reasons.append("Frigate face list unavailable")
+                    if stats["skipped_faces"]:
+                        reasons.append(f"{stats['skipped_faces']} face(s) skipped")
+                    health.mark_sync(False, "ok", "error", "degraded: " + ", ".join(reasons))
                 else:
                     health.mark_sync(True, "ok", "ok")
             except Exception as exc:  # noqa: BLE001

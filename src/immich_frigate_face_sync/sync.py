@@ -4,6 +4,7 @@ import logging
 
 from .config import Settings
 from .frigate import FrigateClient
+from .http import RetryExhaustedError
 from .images import crop_face
 from .immich import ImmichClient
 from .models import Person
@@ -12,6 +13,14 @@ from .selector import candidate_for, select_candidates
 from .state import StateStore
 
 LOGGER = logging.getLogger(__name__)
+
+
+class RegistrationBlocked(RuntimeError):
+    """Raised when Frigate stops answering face registrations.
+
+    A wedged Frigate keeps the request pending on its side, so continuing to
+    register would pile more work onto a server that is already stuck.
+    """
 
 
 class SyncEngine:
@@ -46,7 +55,9 @@ class SyncEngine:
             "people": len(eligible),
             "added_faces": 0,
             "skipped": 0,
+            "skipped_faces": 0,
             "errors": 0,
+            "frigate_available": 1 if frigate_available else 0,
             "degraded": 0 if frigate_available else 1,
         }
 
@@ -80,16 +91,23 @@ class SyncEngine:
                     frigate_name = unique_frigate_name(person.name, person.id, known_names)
                     known_names.add(frigate_name)
                 self.state.upsert_person(person.id, person.name, frigate_name, True)
-                added = self._sync_person(person, frigate_name)
+                added, skipped_faces = self._sync_person(person, frigate_name)
                 stats["added_faces"] += added
+                stats["skipped_faces"] += skipped_faces
+                if skipped_faces:
+                    stats["degraded"] = 1
+            except RegistrationBlocked:
+                raise
             except Exception as exc:  # noqa: BLE001
                 LOGGER.warning("%s: sync failed: %s", person.name or person.id, exc)
                 stats["errors"] += 1
         LOGGER.info(
-            "Sync complete: people=%s added_faces=%s skipped=%s errors=%s degraded=%s",
+            "Sync complete: people=%s added_faces=%s skipped=%s skipped_faces=%s errors=%s "
+            "degraded=%s",
             stats["people"],
             stats["added_faces"],
             stats["skipped"],
+            stats["skipped_faces"],
             stats["errors"],
             stats["degraded"],
         )
@@ -100,7 +118,7 @@ class SyncEngine:
             return False
         return self.settings.people_mode == "all" or person.is_favorite
 
-    def _sync_person(self, person: Person, frigate_name: str) -> int:
+    def _sync_person(self, person: Person, frigate_name: str) -> tuple[int, int]:
         synced_count = self.state.synced_count(person.id)
         needed = max(0, self.settings.faces_per_person - synced_count)
         if needed == 0:
@@ -111,7 +129,7 @@ class SyncEngine:
                 self.settings.faces_per_person,
             )
             self.state.mark_person_synced(person.id)
-            return 0
+            return 0, 0
 
         assets = self.immich.assets_for_person(person.id, self.settings.max_assets_per_person)
         candidates = []
@@ -132,9 +150,10 @@ class SyncEngine:
         )
         if self.settings.dry_run:
             LOGGER.info("%s: dry-run would enroll %s faces", frigate_name, len(choices))
-            return 0
+            return 0, 0
 
         added = 0
+        skipped_faces = 0
         for candidate in choices:
             try:
                 image = self.immich.original_asset(candidate.asset_id)
@@ -160,6 +179,10 @@ class SyncEngine:
                     quality_score=candidate.score,
                 )
                 added += 1
+            except RetryExhaustedError as exc:
+                raise RegistrationBlocked(
+                    f"Frigate stopped answering face registrations: {exc}"
+                ) from exc
             except Exception as exc:  # noqa: BLE001
                 LOGGER.warning(
                     "%s: skipped face %s from asset %s: %s",
@@ -168,6 +191,7 @@ class SyncEngine:
                     candidate.asset_id,
                     exc,
                 )
+                skipped_faces += 1
         self.state.mark_person_synced(person.id)
         LOGGER.info("%s: enrolled %s faces", frigate_name, added)
-        return added
+        return added, skipped_faces
