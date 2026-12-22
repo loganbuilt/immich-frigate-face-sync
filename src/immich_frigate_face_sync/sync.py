@@ -30,9 +30,25 @@ class SyncEngine:
         LOGGER.info(
             "Found %s eligible people using mode=%s", len(eligible), self.settings.people_mode
         )
-        frigate_faces = self.frigate.faces()
+        frigate_faces: dict[str, list[str]] = {}
+        frigate_available = True
+        try:
+            frigate_faces = self.frigate.faces()
+        except Exception as exc:  # noqa: BLE001
+            frigate_available = False
+            LOGGER.warning(
+                "Frigate face list unavailable (%s); existing people still sync, "
+                "new people are deferred to a later cycle",
+                exc,
+            )
         known_names = set(frigate_faces) | {person.frigate_name for person in self.state.people()}
-        stats = {"people": len(eligible), "added_faces": 0, "skipped": 0, "errors": 0}
+        stats = {
+            "people": len(eligible),
+            "added_faces": 0,
+            "skipped": 0,
+            "errors": 0,
+            "degraded": 0 if frigate_available else 1,
+        }
 
         for person in people:
             if not self._eligible(person):
@@ -41,8 +57,16 @@ class SyncEngine:
                     self.state.mark_seen_inactive(person.id, person.name)
                 continue
 
+            previous = self.state.get_person(person.id)
+            if previous is None and not frigate_available:
+                LOGGER.warning(
+                    "%s: deferring enrollment until the Frigate face list is available",
+                    person.name or person.id,
+                )
+                stats["skipped"] += 1
+                continue
+
             try:
-                previous = self.state.get_person(person.id)
                 if previous:
                     frigate_name = previous.frigate_name
                     if previous.immich_name != person.name:
@@ -62,11 +86,12 @@ class SyncEngine:
                 LOGGER.warning("%s: sync failed: %s", person.name or person.id, exc)
                 stats["errors"] += 1
         LOGGER.info(
-            "Sync complete: people=%s added_faces=%s skipped=%s errors=%s",
+            "Sync complete: people=%s added_faces=%s skipped=%s errors=%s degraded=%s",
             stats["people"],
             stats["added_faces"],
             stats["skipped"],
             stats["errors"],
+            stats["degraded"],
         )
         return stats
 

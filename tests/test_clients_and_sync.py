@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from io import BytesIO
 
+import httpx
 from PIL import Image
 from pytest_httpx import HTTPXMock
 
@@ -313,3 +314,75 @@ def test_same_name_people_get_distinct_frigate_names(tmp_path, httpx_mock: HTTPX
     engine.sync_once()
     names = sorted(person.frigate_name for person in store.people())
     assert names == ["John Smith", "John Smith abcdef13"]
+
+
+def test_frigate_outage_defers_new_people_instead_of_aborting(
+    tmp_path, httpx_mock: HTTPXMock
+) -> None:  # type: ignore[no-untyped-def]
+    cfg = settings(tmp_path)
+    httpx_mock.add_response(
+        method="GET",
+        url="http://immich/api/people?page=1&size=500&withHidden=true",
+        json={
+            "people": [
+                {
+                    "id": "p1",
+                    "name": "John Smith",
+                    "isHidden": False,
+                    "isFavorite": True,
+                    "thumbnailPath": "",
+                }
+            ],
+            "hasNextPage": False,
+        },
+    )
+    httpx_mock.add_exception(
+        httpx.ReadTimeout("timed out"),
+        method="GET",
+        url="http://frigate/api/faces",
+        is_reusable=True,
+    )
+    store = StateStore(cfg.db_path)
+    engine = SyncEngine(
+        cfg,
+        ImmichClient("http://immich", "secret", 10),
+        FrigateClient("http://frigate", None, 10),
+        store,
+    )
+    stats = engine.sync_once()
+    assert stats["degraded"] == 1
+    assert stats["errors"] == 0
+    assert stats["skipped"] == 1
+    assert store.get_person("p1") is None
+    store.close()
+
+
+def test_known_people_still_sync_while_frigate_list_is_unavailable(
+    tmp_path, httpx_mock: HTTPXMock
+) -> None:  # type: ignore[no-untyped-def]
+    cfg = settings(tmp_path)
+    store = StateStore(cfg.db_path)
+    store.upsert_person("p1", "John Smith", "John Smith", True)
+    add_immich_flow(httpx_mock)
+    httpx_mock.add_exception(
+        httpx.ReadTimeout("timed out"),
+        method="GET",
+        url="http://frigate/api/faces",
+        is_reusable=True,
+    )
+    httpx_mock.add_response(
+        method="POST",
+        url="http://frigate/api/faces/John%20Smith/register",
+        json={"success": True, "message": "ok"},
+    )
+    engine = SyncEngine(
+        cfg,
+        ImmichClient("http://immich", "secret", 10),
+        FrigateClient("http://frigate", None, 10),
+        store,
+    )
+    stats = engine.sync_once()
+    assert stats["degraded"] == 1
+    assert stats["added_faces"] == 1
+    assert stats["errors"] == 0
+    store.close()

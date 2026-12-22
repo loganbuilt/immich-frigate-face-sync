@@ -8,6 +8,11 @@ services:
       - "8080:8080"
     volumes:
       - face-sync-data:/data
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     healthcheck:
       test: ["CMD", "python", "-m", "immich_frigate_face_sync.healthcheck"]
       interval: 60s

@@ -26,7 +26,12 @@ class HealthState:
         self.last_error = error
 
     def payload(self) -> dict[str, object]:
-        status = "healthy" if self.config_valid else "unhealthy"
+        if not self.config_valid:
+            status = "unhealthy"
+        elif self.last_error:
+            status = "degraded"
+        else:
+            status = "healthy"
         data = asdict(self)
         data["status"] = status
         return data

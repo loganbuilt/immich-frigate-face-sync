@@ -42,7 +42,9 @@ class ImmichClient:
         return with_retries(run, f"Immich POST {path}")
 
     def check(self) -> None:
-        self._get("/people", {"page": 1, "size": 1})
+        """Single fast probe used for readiness checks; no retries."""
+        response = self.client.get("/people", params={"page": 1, "size": 1}, timeout=5.0)
+        response.raise_for_status()
 
     def people(self) -> list[Person]:
         out: list[Person] = []

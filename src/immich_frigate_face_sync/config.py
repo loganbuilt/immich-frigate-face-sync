@@ -76,6 +76,8 @@ class Settings:
     health_port: int
     request_timeout_seconds: float
     max_assets_per_person: int
+    failure_retry_seconds: int = 900
+    readiness_timeout_seconds: int = 600
 
     @property
     def db_path(self) -> Path:
@@ -114,4 +116,6 @@ def load_settings() -> Settings:
         health_port=int(os.getenv("HEALTH_PORT", "8080")),
         request_timeout_seconds=float(os.getenv("REQUEST_TIMEOUT", "30")),
         max_assets_per_person=int(os.getenv("MAX_ASSETS_PER_PERSON", "500")),
+        failure_retry_seconds=parse_duration_seconds(os.getenv("FAILURE_RETRY_INTERVAL", "15m")),
+        readiness_timeout_seconds=parse_duration_seconds(os.getenv("READINESS_TIMEOUT", "10m")),
     )

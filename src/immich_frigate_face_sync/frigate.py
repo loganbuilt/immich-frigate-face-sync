@@ -19,6 +19,11 @@ class FrigateClient:
     def close(self) -> None:
         self.client.close()
 
+    def check(self) -> None:
+        """Single fast probe used for readiness checks; no retries."""
+        response = self.client.get("/version", timeout=5.0)
+        response.raise_for_status()
+
     def faces(self) -> dict[str, list[str]]:
         def run() -> dict[str, list[str]]:
             response = self.client.get("/faces")

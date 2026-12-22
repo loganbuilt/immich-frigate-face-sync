@@ -157,6 +157,8 @@ Do not set both `IMMICH_API_KEY` and `IMMICH_API_KEY_FILE`, or both `FRIGATE_API
 | `FRIGATE_API_KEY` | unset | Optional bearer token for deployments that require it. |
 | `FRIGATE_API_KEY_FILE` | unset | File containing the Frigate API key. |
 | `SYNC_INTERVAL` | `24h` | Duration using `s`, `m`, `h`, or `d`. |
+| `FAILURE_RETRY_INTERVAL` | `15m` | How long to wait before retrying after a failed cycle. |
+| `READINESS_TIMEOUT` | `10m` | How long to wait for Immich and Frigate to answer before the first cycle. |
 | `FACES_PER_PERSON` | `10` | Target managed Immich-derived samples per person. |
 | `PEOPLE_MODE` | `favorites` | `favorites` or `all`. |
 | `DRY_RUN` | `false` | Discover and rank candidates without writing to Frigate. |
@@ -177,6 +179,18 @@ The service is additive and non-destructive.
 - Unfavoriting a person stops future management but does not delete Frigate identities or images.
 - Immich renames are logged; existing Frigate names are retained unless a future supported rename
   workflow is added.
+
+## Failure Handling
+
+- On startup the service waits for Immich and Frigate to answer, so a stack restart cannot leave the
+  first cycle failing against dependencies that are not listening yet.
+- A failed cycle is retried after `FAILURE_RETRY_INTERVAL`, not after the full `SYNC_INTERVAL`.
+- Failures name the operation and the underlying exception type, for example
+  `Frigate GET /faces failed after 3 attempt(s): ReadTimeout: timed out`.
+- If only the Frigate face list is unavailable, the cycle continues: known people still sync, and
+  people that have never been enrolled are deferred so their Frigate names cannot collide.
+- `GET /health` reports `healthy`, `degraded` (running, but the last cycle failed or was degraded),
+  or `unhealthy` (invalid configuration), along with `last_success` and `last_error`.
 
 ## Privacy
 
