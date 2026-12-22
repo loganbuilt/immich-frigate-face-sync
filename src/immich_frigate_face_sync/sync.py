@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import time
 
 from .config import Settings
 from .frigate import FrigateClient
@@ -154,7 +155,7 @@ class SyncEngine:
 
         added = 0
         skipped_faces = 0
-        for candidate in choices:
+        for position, candidate in enumerate(choices):
             try:
                 image = self.immich.original_asset(candidate.asset_id)
                 face = next(
@@ -165,6 +166,7 @@ class SyncEngine:
                 crop = crop_face(image, face)
                 if self.state.has_content_hash(crop.content_hash):
                     continue
+                self.frigate.alive()
                 result = self.frigate.register_face(
                     frigate_name, crop.image_bytes, f"{candidate.face_id}.jpg"
                 )
@@ -179,9 +181,11 @@ class SyncEngine:
                     quality_score=candidate.score,
                 )
                 added += 1
+                if position + 1 < len(choices):
+                    time.sleep(self.settings.register_interval_seconds)
             except RetryExhaustedError as exc:
                 raise RegistrationBlocked(
-                    f"Frigate stopped answering face registrations: {exc}"
+                    f"Frigate stopped answering ({exc.label}): {exc}"
                 ) from exc
             except Exception as exc:  # noqa: BLE001
                 LOGGER.warning(

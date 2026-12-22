@@ -24,6 +24,19 @@ class FrigateClient:
         response = self.client.get("/version", timeout=5.0)
         response.raise_for_status()
 
+    def alive(self) -> None:
+        """Fast liveness probe used before writes; one attempt, no retry.
+
+        Frigate's register route can wedge the whole API, so every write is
+        preceded by a cheap check that the API is still serving requests.
+        """
+
+        def run() -> None:
+            response = self.client.get("/version", timeout=5.0)
+            response.raise_for_status()
+
+        with_retries(run, "Frigate GET /version", attempts=1)
+
     def faces(self) -> dict[str, list[str]]:
         def run() -> dict[str, list[str]]:
             response = self.client.get("/faces")

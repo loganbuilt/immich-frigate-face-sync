@@ -78,6 +78,7 @@ class Settings:
     max_assets_per_person: int
     failure_retry_seconds: int = 900
     readiness_timeout_seconds: int = 600
+    register_interval_seconds: int = 5
 
     @property
     def db_path(self) -> Path:
@@ -118,4 +119,7 @@ def load_settings() -> Settings:
         max_assets_per_person=int(os.getenv("MAX_ASSETS_PER_PERSON", "500")),
         failure_retry_seconds=parse_duration_seconds(os.getenv("FAILURE_RETRY_INTERVAL", "15m")),
         readiness_timeout_seconds=parse_duration_seconds(os.getenv("READINESS_TIMEOUT", "10m")),
+        register_interval_seconds=parse_duration_seconds(
+            os.getenv("REGISTER_INTERVAL_SECONDS", "5s")
+        ),
     )

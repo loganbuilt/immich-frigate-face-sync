@@ -160,6 +160,7 @@ Do not set both `IMMICH_API_KEY` and `IMMICH_API_KEY_FILE`, or both `FRIGATE_API
 | `FAILURE_RETRY_INTERVAL` | `15m` | How long to wait before retrying after a failed cycle. |
 | `READINESS_TIMEOUT` | `10m` | How long to wait for Immich and Frigate to answer before the first cycle. |
 | `FACES_PER_PERSON` | `10` | Target managed Immich-derived samples per person. |
+| `REGISTER_INTERVAL_SECONDS` | `5s` | Pause between face registrations so Frigate can rebuild its face classifier between uploads. |
 | `PEOPLE_MODE` | `favorites` | `favorites` or `all`. |
 | `DRY_RUN` | `false` | Discover and rank candidates without writing to Frigate. |
 | `RUN_ONCE` | `false` | Sync once, then exit. |
@@ -191,6 +192,9 @@ The service is additive and non-destructive.
   people that have never been enrolled are deferred so their Frigate names cannot collide.
 - If Frigate stops answering a face registration, the cycle aborts instead of piling more
   registrations onto a wedged server, and the service retries after `FAILURE_RETRY_INTERVAL`.
+- Every registration is preceded by a fast liveness probe of the Frigate API. Frigate can wedge its
+  whole API while handling a registration, so the probe detects that state in seconds instead of
+  waiting for a registration to time out, and no further upload is attempted.
 - `GET /health` reports `healthy`, `degraded` (running, but the last cycle failed or was degraded),
   or `unhealthy` (invalid configuration), along with `last_success` and `last_error`.
 

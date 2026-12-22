@@ -14,14 +14,14 @@ from immich_frigate_face_sync.state import StateStore
 from immich_frigate_face_sync.sync import RegistrationBlocked, SyncEngine
 
 
-def settings(tmp_path, *, dry_run: bool = False) -> Settings:  # type: ignore[no-untyped-def]
+def settings(tmp_path, *, dry_run: bool = False, faces_per_person: int = 1) -> Settings:  # type: ignore[no-untyped-def]
     return Settings(
         immich_url="http://immich",
         immich_api_key="secret",
         frigate_url="http://frigate",
         frigate_api_key=None,
         sync_interval_seconds=86400,
-        faces_per_person=1,
+        faces_per_person=faces_per_person,
         people_mode="favorites",
         data_dir=tmp_path,
         log_level="INFO",
@@ -31,12 +31,17 @@ def settings(tmp_path, *, dry_run: bool = False) -> Settings:  # type: ignore[no
         health_port=8080,
         request_timeout_seconds=10,
         max_assets_per_person=10,
+        register_interval_seconds=0,
     )
 
 
-def image_bytes() -> bytes:
+def add_frigate_version(httpx_mock: HTTPXMock) -> None:
+    httpx_mock.add_response(method="GET", url="http://frigate/api/version", text="0.17.1")
+
+
+def image_bytes(color: tuple[int, int, int] = (100, 80, 70)) -> bytes:
     output = BytesIO()
-    Image.new("RGB", (800, 800), (100, 80, 70)).save(output, format="JPEG")
+    Image.new("RGB", (800, 800), color).save(output, format="JPEG")
     return output.getvalue()
 
 
@@ -201,6 +206,7 @@ def test_favorite_enrollment_and_restart_idempotency(tmp_path, httpx_mock: HTTPX
     cfg = settings(tmp_path)
     add_immich_flow(httpx_mock)
     httpx_mock.add_response(method="GET", url="http://frigate/api/faces", json={})
+    add_frigate_version(httpx_mock)
     httpx_mock.add_response(
         method="POST",
         url="http://frigate/api/faces/John%20Smith/register",
@@ -256,6 +262,7 @@ def test_frigate_rejection_is_person_error(tmp_path, httpx_mock: HTTPXMock) -> N
     cfg = settings(tmp_path)
     add_immich_flow(httpx_mock)
     httpx_mock.add_response(method="GET", url="http://frigate/api/faces", json={})
+    add_frigate_version(httpx_mock)
     httpx_mock.add_response(
         method="POST",
         url="http://frigate/api/faces/John%20Smith/register",
@@ -371,6 +378,7 @@ def test_known_people_still_sync_while_frigate_list_is_unavailable(
         url="http://frigate/api/faces",
         is_reusable=True,
     )
+    add_frigate_version(httpx_mock)
     httpx_mock.add_response(
         method="POST",
         url="http://frigate/api/faces/John%20Smith/register",
@@ -394,6 +402,7 @@ def test_register_timeout_aborts_the_cycle(tmp_path, httpx_mock: HTTPXMock) -> N
     store = StateStore(cfg.db_path)
     add_immich_flow(httpx_mock)
     httpx_mock.add_response(method="GET", url="http://frigate/api/faces", json={})
+    add_frigate_version(httpx_mock)
     httpx_mock.add_exception(
         httpx.ReadTimeout("timed out"),
         method="POST",
@@ -408,4 +417,130 @@ def test_register_timeout_aborts_the_cycle(tmp_path, httpx_mock: HTTPXMock) -> N
     )
     with pytest.raises(RegistrationBlocked):
         engine.sync_once()
+    store.close()
+
+
+def _face_json(person_id: str, face_id: str) -> list[dict[str, object]]:
+    return [
+        {
+            "id": face_id,
+            "boundingBoxX1": 100,
+            "boundingBoxY1": 100,
+            "boundingBoxX2": 240,
+            "boundingBoxY2": 260,
+            "imageWidth": 400,
+            "imageHeight": 400,
+            "person": {
+                "id": person_id,
+                "name": "John Smith",
+                "isHidden": False,
+                "thumbnailPath": "",
+            },
+        }
+    ]
+
+
+def _asset_json(asset_id: str, person_id: str) -> dict[str, object]:
+    return {
+        "id": asset_id,
+        "type": "IMAGE",
+        "width": 400,
+        "height": 400,
+        "localDateTime": "2026-01-01T00:00:00Z",
+        "people": [{"id": person_id}],
+    }
+
+
+def test_no_registration_when_frigate_is_already_wedged(tmp_path, httpx_mock: HTTPXMock) -> None:  # type: ignore[no-untyped-def]
+    cfg = settings(tmp_path)
+    add_immich_flow(httpx_mock)
+    httpx_mock.add_response(method="GET", url="http://frigate/api/faces", json={})
+    httpx_mock.add_exception(
+        httpx.ReadTimeout("timed out"),
+        method="GET",
+        url="http://frigate/api/version",
+        is_reusable=True,
+    )
+    store = StateStore(cfg.db_path)
+    engine = SyncEngine(
+        cfg,
+        ImmichClient("http://immich", "secret", 10),
+        FrigateClient("http://frigate", None, 10),
+        store,
+    )
+    with pytest.raises(RegistrationBlocked):
+        engine.sync_once()
+    assert store.synced_count("p1") == 0
+    store.close()
+
+
+def test_registration_stops_when_frigate_wedges_mid_cycle(tmp_path, httpx_mock: HTTPXMock) -> None:  # type: ignore[no-untyped-def]
+    cfg = settings(tmp_path, faces_per_person=2)
+    httpx_mock.add_response(
+        method="GET",
+        url="http://immich/api/people?page=1&size=500&withHidden=true",
+        json={
+            "people": [
+                {
+                    "id": "p1",
+                    "name": "John Smith",
+                    "isHidden": False,
+                    "isFavorite": True,
+                    "thumbnailPath": "",
+                }
+            ],
+            "hasNextPage": False,
+        },
+    )
+    httpx_mock.add_response(
+        method="POST",
+        url="http://immich/api/search/metadata",
+        json={
+            "assets": {
+                "items": [_asset_json("a1", "p1"), _asset_json("a2", "p1")],
+                "nextCursor": None,
+            }
+        },
+    )
+    httpx_mock.add_response(
+        method="GET", url="http://immich/api/faces?id=a1", json=_face_json("p1", "f1")
+    )
+    httpx_mock.add_response(
+        method="GET", url="http://immich/api/faces?id=a2", json=_face_json("p1", "f2")
+    )
+    httpx_mock.add_response(
+        method="GET", url="http://immich/api/assets/a1/original", content=image_bytes()
+    )
+    httpx_mock.add_response(
+        method="GET", url="http://immich/api/assets/a2/original", content=image_bytes((30, 90, 160))
+    )
+    httpx_mock.add_response(
+        method="GET", url="http://immich/api/faces?id=a1", json=_face_json("p1", "f1")
+    )
+    httpx_mock.add_response(
+        method="GET", url="http://immich/api/faces?id=a2", json=_face_json("p1", "f2")
+    )
+    httpx_mock.add_response(method="GET", url="http://frigate/api/faces", json={})
+    add_frigate_version(httpx_mock)
+    httpx_mock.add_exception(
+        httpx.ReadTimeout("timed out"),
+        method="GET",
+        url="http://frigate/api/version",
+        is_reusable=True,
+    )
+    httpx_mock.add_response(
+        method="POST",
+        url="http://frigate/api/faces/John%20Smith/register",
+        json={"success": True, "message": "ok"},
+    )
+    store = StateStore(cfg.db_path)
+    engine = SyncEngine(
+        cfg,
+        ImmichClient("http://immich", "secret", 10),
+        FrigateClient("http://frigate", None, 10),
+        store,
+    )
+    with pytest.raises(RegistrationBlocked):
+        engine.sync_once()
+    assert store.synced_count("p1") == 1
     store.close()
