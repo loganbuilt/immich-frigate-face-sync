@@ -3,6 +3,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from io import BytesIO
 
+import pytest
 from PIL import Image
 
 from immich_frigate_face_sync.images import crop_face, valid_face_box
@@ -70,3 +71,8 @@ def test_identity_sanitization_and_duplicate_names() -> None:
         unique_frigate_name("John Smith", "abcdef12-0000-4000-8000-000000000000", {"John Smith"})
         == "John Smith abcdef12"
     )
+
+
+def test_crop_face_reports_unreadable_downloads() -> None:
+    with pytest.raises(ValueError, match="not a readable image"):
+        crop_face(b"<!DOCTYPE html><html>not an image</html>", face())
