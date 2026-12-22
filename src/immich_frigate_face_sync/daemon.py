@@ -63,11 +63,14 @@ def wait_for_dependencies(
 
 
 def _failure_status(exc: Exception) -> tuple[str, str]:
-    if isinstance(exc, RetryExhaustedError):
-        if exc.label.startswith("Frigate"):
-            return "ok", "error"
-        if exc.label.startswith("Immich"):
-            return "error", "ok"
+    cause: BaseException | None = exc
+    while cause is not None:
+        if isinstance(cause, RetryExhaustedError):
+            if cause.label.startswith("Frigate"):
+                return "ok", "error"
+            if cause.label.startswith("Immich"):
+                return "error", "ok"
+        cause = cause.__cause__
     return "error", "error"
 
 

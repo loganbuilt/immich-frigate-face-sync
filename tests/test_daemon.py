@@ -4,6 +4,8 @@ from pathlib import Path
 
 from immich_frigate_face_sync import daemon
 from immich_frigate_face_sync.config import Settings
+from immich_frigate_face_sync.http import RetryExhaustedError
+from immich_frigate_face_sync.sync import RegistrationBlocked
 
 
 class _StubClient:
@@ -81,3 +83,14 @@ def test_wait_stops_when_shutdown_is_requested(tmp_path, monkeypatch) -> None:  
     daemon.wait_for_dependencies(settings(tmp_path), immich, frigate, lambda: True)  # type: ignore[arg-type]
 
     assert immich.calls == 1
+
+
+def test_failure_status_follows_the_cause_chain() -> None:
+    cause = RetryExhaustedError("Frigate register", 2, TimeoutError("timed out"))
+    blocked = RegistrationBlocked("Frigate stopped answering face registrations")
+    blocked.__cause__ = cause
+    assert daemon._failure_status(blocked) == ("ok", "error")
+
+    immich_cause = RetryExhaustedError("Immich people", 3, TimeoutError("timed out"))
+    assert daemon._failure_status(immich_cause) == ("error", "ok")
+    assert daemon._failure_status(RuntimeError("boom")) == ("error", "error")
