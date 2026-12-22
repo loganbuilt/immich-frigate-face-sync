@@ -189,6 +189,8 @@ The service is additive and non-destructive.
   `Frigate GET /faces failed after 3 attempt(s): ReadTimeout: timed out`.
 - If only the Frigate face list is unavailable, the cycle continues: known people still sync, and
   people that have never been enrolled are deferred so their Frigate names cannot collide.
+- If Frigate stops answering a face registration, the cycle aborts instead of piling more
+  registrations onto a wedged server, and the service retries after `FAILURE_RETRY_INTERVAL`.
 - `GET /health` reports `healthy`, `degraded` (running, but the last cycle failed or was degraded),
   or `unhealthy` (invalid configuration), along with `last_success` and `last_error`.
 
